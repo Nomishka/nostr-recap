@@ -10,9 +10,12 @@
   <link rel="apple-touch-icon" href="logo.jpg">
   <meta property="og:title" content="Weekly Nostr Recap">
   <meta property="og:description" content="Every weekly recap of what happened on Nostr, in one place.">
-  <meta property="og:image" content="https://nomishka.github.io/nostr-recap/logo.jpg">
+  <meta property="og:image" content="https://nomishka.github.io/nostr-recap/banner.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="450">
   <meta property="og:url" content="https://nomishka.github.io/nostr-recap/">
-  <meta name="twitter:card" content="summary">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="preload" as="image" href="banner-1640.webp" imagesrcset="banner-900.webp 900w, banner-1640.webp 1640w" imagesizes="(max-width: 1132px) calc(100vw - 32px), 1100px">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400&display=swap">
   <link rel="stylesheet" href="style.css">
@@ -29,9 +32,13 @@
   <main id="app">
     <section id="list-view">
       <div class="hero">
-        <img class="hero-logo" src="logo.svg" alt="Weekly Nostr Recap logo" width="148" height="148">
-        <h1 id="hero-title">Nostr Recap</h1>
-        <p id="hero-tagline"></p>
+        <img class="hero-banner" src="banner-1640.webp"
+             srcset="banner-900.webp 900w, banner-1640.webp 1640w"
+             sizes="(max-width: 1132px) calc(100vw - 32px), 1100px"
+             width="1640" height="615" fetchpriority="high"
+             alt="Nostr Recap: The Latest in Nostr. Stay connected, stay informed. Sections: Tools, Developer Tools / Guides, Relay, Protocol, Workspace, Infrastructure, Exploration Tools.">
+        <h1 id="hero-title" class="visually-hidden">Nostr Recap</h1>
+        <p id="hero-tagline" class="visually-hidden"></p>
         <div class="search-row">
           <input id="search" type="search" placeholder="Search all recaps (title or text)…" autocomplete="off">
           <span id="count" class="muted"></span>
