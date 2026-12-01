@@ -519,6 +519,164 @@
     root.querySelectorAll(".mention[data-bech]").forEach((a) => (a.textContent = mentionLabel(a.dataset.bech)));
   }
 
+  /* ---------- zaps (NIP-57) ---------- */
+  let zapTarget = null; // { author, lud16, name } from the author's Nostr profile
+  const ZAP_AMOUNTS = [21, 100, 500, 1000, 5000, 21000];
+  const fmtSats = (n) => (n >= 1000 ? (n / 1000).toLocaleString() + "k" : String(n));
+  function loadScript(src) {
+    return new Promise((ok, fail) => {
+      if (document.querySelector(`script[src="${src}"]`)) return ok();
+      const s = document.createElement("script");
+      s.src = src; s.onload = ok; s.onerror = () => fail(new Error("Could not load " + src));
+      document.head.appendChild(s);
+    });
+  }
+  const NOSTR_TOOLS = "https://unpkg.com/nostr-tools@2.7.2/lib/nostr.bundle.js";
+  const QR_LIB = "https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js";
+
+  /* keep a subscription open (query() closes at end of stored events) */
+  function subscribe(filter, relays, onEvent) {
+    const sockets = relays.map((url) => {
+      let ws; try { ws = new WebSocket(url); } catch { return null; }
+      const sub = "z" + Math.random().toString(36).slice(2, 8);
+      ws.onopen = () => ws.send(JSON.stringify(["REQ", sub, filter]));
+      ws.onmessage = (m) => { try { const d = JSON.parse(m.data); if (d[0] === "EVENT" && d[1] === sub) onEvent(d[2]); } catch {} };
+      return ws;
+    });
+    return () => sockets.forEach((ws) => { try { ws && ws.close(); } catch {} });
+  }
+
+  let zapCleanup = null;
+  function currentRecap() {
+    const m = location.hash.match(/^#\/r\/(.+)$/);
+    return (m && recaps.find((r) => r.d === decodeURIComponent(m[1]))) || recaps[0];
+  }
+  function openZap() {
+    if (!zapTarget) return;
+    const r = currentRecap();
+    const what = r ? `${r.monthly ? "Monthly" : "Weekly"} Nostr Recap${r.issue != null ? " #" + r.issue : ""}` : "the Nostr Recap";
+    const hasExt = !!window.nostr;
+    $("zap-body").innerHTML = `
+      <h2 id="zap-title">⚡ Zap ${esc(what)}</h2>
+      <p class="muted zap-sub">Send sats to ${esc(zapTarget.name)} with a Nostr zap. It shows up on the recap in Nostr apps.</p>
+      <div class="zap-amounts" role="radiogroup" aria-label="Amount in sats">
+        ${ZAP_AMOUNTS.map((a) => `<button type="button" role="radio" class="chip${a === 1000 ? " on" : ""}" data-sats="${a}" aria-checked="${a === 1000}">⚡ ${fmtSats(a)}</button>`).join("")}
+      </div>
+      <label class="zap-field">Custom amount (sats)
+        <input id="zap-amount" type="number" min="1" max="1000000" step="1" inputmode="numeric" value="1000">
+      </label>
+      <label class="zap-field">Comment <span class="muted">(optional)</span>
+        <textarea id="zap-comment" maxlength="250" rows="2" placeholder="Great recap this week!"></textarea>
+      </label>
+      ${hasExt
+        ? `<label class="zap-check"><input type="checkbox" id="zap-as-me" checked> Zap as my Nostr account (browser extension)</label>`
+        : `<p class="muted zap-note">You'll zap anonymously. Have a Nostr browser extension (like Alby)? It will let you zap as yourself.</p>`}
+      <p class="zap-error" id="zap-error" role="alert" hidden></p>
+      <button type="button" class="btn primary zap-go" id="zap-go">Zap 1k sats</button>`;
+    const amount = $("zap-amount"), go = $("zap-go");
+    const sync = () => {
+      const n = Math.floor(Number(amount.value));
+      go.textContent = n > 0 ? `Zap ${fmtSats(n)} sats` : "Enter an amount";
+      go.disabled = !(n > 0);
+      $("zap-body").querySelectorAll(".chip").forEach((c) => {
+        const on = Number(c.dataset.sats) === n; c.classList.toggle("on", on); c.setAttribute("aria-checked", on);
+      });
+    };
+    $("zap-body").querySelectorAll(".chip").forEach((c) => (c.onclick = () => { amount.value = c.dataset.sats; sync(); }));
+    amount.oninput = sync;
+    go.onclick = () => requestInvoice(r, Math.floor(Number(amount.value)), $("zap-comment").value.trim(), hasExt && $("zap-as-me").checked);
+    $("zap-dialog").showModal();
+  }
+  function zapError(msg) {
+    const e = $("zap-error");
+    if (e) { e.textContent = msg; e.hidden = false; }
+    const go = $("zap-go");
+    if (go) { go.disabled = false; go.textContent = "Try again"; }
+  }
+
+  async function requestInvoice(r, sats, comment, asMe) {
+    const go = $("zap-go");
+    go.disabled = true; go.textContent = "Preparing zap…"; $("zap-error").hidden = true;
+    try {
+      // 1. the author's LNURL-pay endpoint, from their lightning address
+      const [user, domain] = zapTarget.lud16.split("@");
+      const lnurlp = `https://${domain}/.well-known/lnurlp/${encodeURIComponent(user)}`;
+      const info = await fetch(lnurlp).then((res) => res.json());
+      if (info.status === "ERROR" || !info.callback) throw new Error(info.reason || "The lightning address did not answer.");
+      const msats = sats * 1000;
+      if (msats < info.minSendable || msats > info.maxSendable)
+        throw new Error(`Amount must be between ${Math.ceil(info.minSendable / 1000)} and ${Math.floor(info.maxSendable / 1000).toLocaleString()} sats.`);
+
+      // 2. a signed zap request (kind 9734) so the payment is published as a Nostr zap
+      const relays = [...new Set([...CFG.relays, ...(CFG.profileRelays || [])])].slice(0, 8);
+      const lnurl = bech32Encode("lnurl", [...new TextEncoder().encode(lnurlp)]);
+      let zapRequest = null;
+      if (info.allowsNostr && info.nostrPubkey) {
+        const tags = [["relays", ...relays], ["amount", String(msats)], ["lnurl", lnurl], ["p", zapTarget.author]];
+        if (r) {
+          tags.push(["e", r.ev.id]);
+          if (r.ev.kind === 30023) tags.push(["a", `30023:${r.ev.pubkey}:${tag(r.ev, "d")}`]);
+        }
+        const unsigned = { kind: 9734, created_at: Math.floor(Date.now() / 1000), tags, content: comment };
+        if (asMe) zapRequest = await window.nostr.signEvent(unsigned);
+        else {
+          await loadScript(NOSTR_TOOLS);
+          zapRequest = window.NostrTools.finalizeEvent(unsigned, window.NostrTools.generateSecretKey());
+        }
+      }
+
+      // 3. ask the wallet for an invoice
+      const url = new URL(info.callback);
+      url.searchParams.set("amount", msats);
+      if (zapRequest) { url.searchParams.set("nostr", JSON.stringify(zapRequest)); url.searchParams.set("lnurl", lnurl); }
+      else if (comment && info.commentAllowed) url.searchParams.set("comment", comment.slice(0, info.commentAllowed));
+      const inv = await fetch(url).then((res) => res.json());
+      if (inv.status === "ERROR" || !/^ln/i.test(inv.pr || "")) throw new Error(inv.reason || "The wallet did not return an invoice.");
+      await showInvoice(inv.pr, sats, relays, !!zapRequest);
+    } catch (err) {
+      zapError(err && err.message ? err.message : "Something went wrong. Please try again.");
+    }
+  }
+
+  async function showInvoice(pr, sats, relays, isZap) {
+    await loadScript(QR_LIB).catch(() => {});
+    let qrSvg = "";
+    if (window.qrcode) { const q = window.qrcode(0, "M"); q.addData(pr.toUpperCase(), "Alphanumeric"); q.make(); qrSvg = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true }); }
+    $("zap-body").innerHTML = `
+      <h2 id="zap-title">⚡ Pay ${fmtSats(sats)} sats</h2>
+      <p class="muted zap-sub">Scan with any lightning wallet, or open it on this device.</p>
+      <a class="zap-qr" href="lightning:${esc(pr)}" aria-label="Open invoice in wallet">${qrSvg}</a>
+      <div class="zap-pay">
+        <a class="btn primary" href="lightning:${esc(pr)}">Open in wallet</a>
+        <button type="button" class="btn ghost" id="zap-copy">Copy invoice</button>
+        ${window.webln ? `<button type="button" class="btn ghost" id="zap-webln">Pay with browser wallet</button>` : ""}
+      </div>
+      <p class="zap-wait" id="zap-wait"><span class="pulse" aria-hidden="true"></span>Waiting for payment…</p>`;
+    $("zap-copy").onclick = async () => {
+      try { await navigator.clipboard.writeText(pr); $("zap-copy").textContent = "Copied ✓"; }
+      catch { prompt("Copy this invoice:", pr); }
+    };
+    if (window.webln) $("zap-webln").onclick = async () => {
+      try { await window.webln.enable(); await window.webln.sendPayment(pr); } catch (e) { $("zap-wait").textContent = "Browser wallet: " + (e.message || "payment not sent"); }
+    };
+    // 4. the wallet publishes a zap receipt (kind 9735) carrying this invoice once it's paid
+    if (zapCleanup) zapCleanup();
+    if (!isZap) { $("zap-wait").textContent = "This wallet doesn't publish zap receipts, so payment can't be confirmed here."; return; }
+    const stop = subscribe({ kinds: [9735], "#p": [zapTarget.author], since: Math.floor(Date.now() / 1000) - 120 }, relays, (ev) => {
+      if (tag(ev, "bolt11") !== pr) return;
+      stop(); zapCleanup = null;
+      $("zap-body").innerHTML = `
+        <div class="zap-done">
+          <div class="zap-bolt" aria-hidden="true">⚡</div>
+          <h2 id="zap-title">Zap received!</h2>
+          <p>Thank you for supporting the Nostr Recap with ${fmtSats(sats)} sats.</p>
+          <button type="button" class="btn primary" id="zap-finish">Close</button>
+        </div>`;
+      $("zap-finish").onclick = () => $("zap-dialog").close();
+    });
+    zapCleanup = stop;
+  }
+
   /* ---------- footer ---------- */
   const AUTHOR_KEY = "recap-author-v1";
   function setupFooter(author) {
@@ -531,6 +689,10 @@
     $("foot-search").onclick = (e) => { e.preventDefault(); window.scrollTo(0, 0); $("search").focus(); };
     $("foot-all").onclick = () => { $("search").value = ""; renderList(); };
     $("foot-top").onclick = (e) => { e.preventDefault(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+    $("foot-zap").onclick = (e) => { if (zapTarget && window.HTMLDialogElement) { e.preventDefault(); openZap(); } };
+    $("zap-close").onclick = () => $("zap-dialog").close();
+    $("zap-dialog").addEventListener("close", () => { if (zapCleanup) { zapCleanup(); zapCleanup = null; } });
+    $("zap-dialog").addEventListener("click", (e) => { if (e.target === $("zap-dialog")) $("zap-dialog").close(); }); // click outside
 
     const show = (p) => {
       if (!p) return;
@@ -540,8 +702,9 @@
       if (/^https:\/\/\S+$/.test(p.picture || "")) $("foot-avatar").src = p.picture;
       const ln = p.lud16 || "";
       if (/^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(ln)) {
-        $("foot-zap").href = "lightning:" + ln;
-        $("foot-zap").title = "Send sats to " + ln;
+        zapTarget = { author, lud16: ln, name: name || "the author" };
+        $("foot-zap").href = "lightning:" + ln; // plain-payment fallback if scripts fail
+        $("foot-zap").title = "Zap " + ln;
         $("foot-zap").hidden = false;
       }
     };
