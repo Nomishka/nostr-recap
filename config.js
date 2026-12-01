@@ -37,6 +37,14 @@ window.RECAP_CONFIG = {
   // Where nostr:npub… / nostr:nevent… links in the recaps point to.
   nostrLinkBase: "https://njump.me/",
 
+  // Footer "Follow" links. Your Nostr profile is added automatically at the top.
+  // Your picture, name, verified address and zap (lightning) address come from your Nostr profile.
+  footerLinks: [
+    { label: "Substack", url: "https://nomishka.substack.com" },
+    { label: "Nostree", url: "https://nostree.me/npub19hs0lg9vyd0lghayeju5fnflx0melawjrl8etuqln9gkhd4mwtxq2t5jcn" },
+    { label: "Source on GitHub", url: "https://github.com/Nomishka/nostr-recap" },
+  ],
+
   siteTitle: "Nostr Recap",
   siteTagline: "Every weekly recap of what happened on Nostr, in one place.",
 };

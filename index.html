@@ -73,8 +73,39 @@
     </article>
   </main>
 
-  <footer class="foot muted">
-    Pulled live from Nostr relays (NIP-23 long-form). Zap the author on Nostr if you find this useful.
+  <footer class="site-foot">
+    <div class="foot-inner">
+      <div class="foot-about">
+        <a class="foot-brand" href="#/">
+          <img src="logo.svg" alt="" width="48" height="48">
+          <span>Weekly Nostr Recap</span>
+        </a>
+        <p class="foot-blurb">Every Monday: what happened on Nostr last week. News, releases, events and the people building it.</p>
+        <a class="foot-author" id="foot-author" target="_blank" rel="noopener">
+          <img id="foot-avatar" src="logo.svg" alt="" width="36" height="36">
+          <span><small>Curated by</small><strong id="foot-name">Nomishka</strong><small id="foot-nip05"></small></span>
+        </a>
+        <div class="foot-actions">
+          <a class="btn primary" id="foot-zap" hidden>⚡ Zap the recap</a>
+          <a class="btn ghost" id="foot-follow" target="_blank" rel="noopener">Follow on Nostr</a>
+        </div>
+      </div>
+      <nav class="foot-col" aria-label="Explore">
+        <h3>Explore</h3>
+        <a id="foot-latest" href="#/">Latest recap</a>
+        <a href="#/" id="foot-all">All recaps</a>
+        <a href="#/" id="foot-search">Search the archive</a>
+      </nav>
+      <nav class="foot-col" aria-label="Follow">
+        <h3>Follow</h3>
+        <div id="foot-links"></div>
+      </nav>
+    </div>
+    <div class="foot-bottom">
+      <span id="foot-copy">© Nomishka</span>
+      <span>Loaded live from Nostr relays. No server, no tracking.</span>
+      <a href="#" id="foot-top">Back to top ↑</a>
+    </div>
   </footer>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>

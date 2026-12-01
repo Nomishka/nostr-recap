@@ -519,9 +519,50 @@
     root.querySelectorAll(".mention[data-bech]").forEach((a) => (a.textContent = mentionLabel(a.dataset.bech)));
   }
 
+  /* ---------- footer ---------- */
+  const AUTHOR_KEY = "recap-author-v1";
+  function setupFooter(author) {
+    const npub = bech32Encode("npub", fromHex(author));
+    const profileUrl = CFG.nostrLinkBase + npub;
+    $("foot-author").href = $("foot-follow").href = profileUrl;
+    const links = [{ label: "Nostr profile", url: profileUrl }, ...(CFG.footerLinks || [])];
+    $("foot-links").innerHTML = links.filter((l) => /^https?:\/\//.test(l.url))
+      .map((l) => `<a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)} <span aria-hidden="true">↗</span></a>`).join("");
+    $("foot-search").onclick = (e) => { e.preventDefault(); window.scrollTo(0, 0); $("search").focus(); };
+    $("foot-all").onclick = () => { $("search").value = ""; renderList(); };
+    $("foot-top").onclick = (e) => { e.preventDefault(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+
+    const show = (p) => {
+      if (!p) return;
+      const name = (p.display_name || p.displayName || p.name || "").trim();
+      if (name) $("foot-name").textContent = name;
+      $("foot-nip05").textContent = p.nip05 ? "✓ " + String(p.nip05).replace(/^_@/, "") : "";
+      if (/^https:\/\/\S+$/.test(p.picture || "")) $("foot-avatar").src = p.picture;
+      const ln = p.lud16 || "";
+      if (/^[\w.+-]+@[\w-]+(\.[\w-]+)+$/.test(ln)) {
+        $("foot-zap").href = "lightning:" + ln;
+        $("foot-zap").title = "Send sats to " + ln;
+        $("foot-zap").hidden = false;
+      }
+    };
+    show(load(AUTHOR_KEY));
+    let newest = 0, profile = null;
+    query({ kinds: [0], authors: [author] }, {
+      relays: [...new Set([...CFG.relays, ...(CFG.profileRelays || [])])], timeout: 7000,
+      onEvent: (ev) => { if (ev.pubkey !== author || ev.created_at <= newest) return; try { profile = JSON.parse(ev.content); newest = ev.created_at; } catch {} },
+    }).then(() => { if (profile) { show(profile); save(AUTHOR_KEY, profile); } });
+  }
+  function updateFooterLatest() {
+    const latest = recaps[0], oldest = recaps[recaps.length - 1];
+    if (latest) $("foot-latest").href = "#/r/" + encodeURIComponent(latest.d);
+    const from = oldest ? new Date(oldest.date * 1000).getUTCFullYear() : null, to = new Date().getFullYear();
+    $("foot-copy").textContent = `© ${from && from < to ? from + "–" : ""}${to} ${$("foot-name").textContent}`;
+  }
+
   /* ---------- routing ---------- */
   let shownId = null;
   function route(navigated) {
+    updateFooterLatest();
     const m = location.hash.match(/^#\/r\/(.+)$/);
     if (m) {
       const d = decodeURIComponent(m[1]);
@@ -576,6 +617,7 @@
     let author;
     try { author = pubkeyFrom(CFG.npub.trim()); } catch {}
     if (!author) { setStatus("Set your npub in site/config.js to load the recaps.", true); route(); return; }
+    setupFooter(author);
 
     (load(CACHE_KEY) || []).forEach(accept);
     rebuild(); route();
