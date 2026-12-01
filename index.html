@@ -26,12 +26,18 @@
       <img class="logo" src="logo.svg" alt="" width="32" height="32">
       <span id="site-title">Nostr Recap</span>
     </a>
+    <form class="nav-search" role="search" onsubmit="return false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input id="search" type="search" placeholder="Search recaps, people, apps…" autocomplete="off"
+             aria-label="Search all recaps" enterkeyhint="search">
+      <kbd aria-hidden="true">/</kbd>
+    </form>
     <button id="theme-toggle" class="icon-btn" aria-label="Toggle dark mode">◐</button>
   </header>
 
   <main id="app">
     <section id="list-view">
-      <div class="hero">
+      <div class="hero" id="hero">
         <img class="hero-banner" src="banner-1640.webp"
              srcset="banner-900.webp 900w, banner-1640.webp 1640w"
              sizes="(max-width: 1132px) calc(100vw - 32px), 1100px"
@@ -39,13 +45,15 @@
              alt="Nostr Recap: The Latest in Nostr. Stay connected, stay informed. Sections: Tools, Developer Tools / Guides, Relay, Protocol, Workspace, Infrastructure, Exploration Tools.">
         <h1 id="hero-title" class="visually-hidden">Nostr Recap</h1>
         <p id="hero-tagline" class="visually-hidden"></p>
-        <div class="search-row">
-          <input id="search" type="search" placeholder="Search all recaps (title or text)…" autocomplete="off">
-          <span id="count" class="muted"></span>
-        </div>
+        <section id="latest" class="latest" aria-label="Latest recap" hidden></section>
+      </div>
+      <div class="list-head">
+        <h2 id="list-heading">All recaps</h2>
+        <span id="count" class="muted"></span>
       </div>
       <div id="status" class="status"></div>
       <ol id="list" class="list"></ol>
+      <p id="no-results" class="no-results" hidden></p>
     </section>
 
     <article id="detail-view" hidden>

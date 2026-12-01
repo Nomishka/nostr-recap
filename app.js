@@ -220,26 +220,109 @@
   const fmtDate = (s) => new Date(s * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
   const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+  /* ---------- search ---------- */
+  // Lowercase, strip accents, unify quotes, and turn every non letter/digit into a space.
+  const norm = (s) => " " + s.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase()
+    .replace(/[’‘`´]/g, "'").replace(/'s\b/g, "s").replace(/[^\p{L}\p{N}]+/gu, " ").trim() + " ";
+  const indexCache = new Map(); // ev.id → { title, body, words }
+  function searchIndex(r) {
+    let ix = indexCache.get(r.ev.id + (r.issue ?? ""));
+    if (ix) return ix;
+    const d = new Date(r.date * 1000);
+    const dateText = [d.getUTCDate(), MONTHS[d.getUTCMonth()], MONTHS[d.getUTCMonth()].slice(0, 3), d.getUTCFullYear()].join(" ");
+    // names of people mentioned by npub, when we already know them
+    const people = [];
+    for (const m of r.ev.content.matchAll(NOSTR_RE)) {
+      try { const pk = /^n(pub|profile)/.test(m[1]) && pubkeyFrom(m[1]); if (pk && names[pk]) people.push(names[pk]); } catch {}
+    }
+    const title = norm(`${r.title} ${dateText} ${r.issue != null ? `issue ${r.issue} edition ${r.issue}` : ""} ${r.monthly ? "monthly" : "weekly"}`);
+    const body = norm(r.ev.content.replace(NOSTR_RE, " ") + " " + people.join(" "));
+    ix = { title, body, people: [...new Set(people)], words: [...new Set((title + body).split(" "))].filter((w) => w.length > 2) };
+    indexCache.set(r.ev.id + (r.issue ?? ""), ix);
+    return ix;
+  }
+  function editDistance(a, b, max) { // Damerau-Levenshtein with early exit
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    let prev2 = null, prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i]; let best = i;
+      for (let j = 1; j <= b.length; j++) {
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (prev2 && i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) cur[j] = Math.min(cur[j], prev2[j - 2] + 1);
+        best = Math.min(best, cur[j]);
+      }
+      if (best > max) return max + 1;
+      prev2 = prev; prev = cur;
+    }
+    return prev[b.length];
+  }
+  const countOf = (hay, needle) => { let n = 0, i = 0; while ((i = hay.indexOf(needle, i)) > -1 && n < 50) { n++; i += needle.length; } return n; };
+  /* Every query word must match (any order): as text, as a word start, or with a small typo. */
+  function search(query) {
+    const tokens = norm(query).trim().split(" ").filter(Boolean);
+    if (!tokens.length) return null;
+    const out = [], phrase = " " + tokens.join(" ") + " ";
+    for (const r of recaps) {
+      const ix = searchIndex(r);
+      let score = 0; const terms = [];
+      // the exact words in a row ("zap stream", "derek ross") rank far above scattered matches
+      if (tokens.length > 1) score += (ix.title.includes(phrase) ? 150 : 0) + Math.min(countOf(ix.body, phrase) * 40, 300);
+      for (const t of tokens) {
+        if (/^\d+$/.test(t)) { // numbers: the issue number, or the whole number in the text (57 ≠ 1570)
+          if (r.issue === Number(t)) { score += 1000; terms.push(t); continue; }
+          const n = (ix.title.includes(" " + t + " ") ? 15 : 0) + Math.min(countOf(ix.body, " " + t + " "), 20);
+          if (n) { score += n; terms.push(t); continue; }
+          score = -1; break;
+        }
+        const inTitle = ix.title.includes(" " + t) ? 30 : ix.title.includes(t) ? 15 : 0;
+        const hits = countOf(ix.body, " " + t) * 2 + countOf(ix.body, t);
+        if (inTitle || hits) { score += inTitle + Math.min(hits, 40); terms.push(t); continue; }
+        if (t.length < 4) { score = -1; break; }
+        const max = t.length >= 8 ? 2 : 1; // allow typos and plural/singular differences
+        const near = ix.words.find((w) => editDistance(t, w, max) <= max || (w.length > t.length && editDistance(t, w.slice(0, t.length), 1) <= 1 && t.length >= 5));
+        if (!near) { score = -1; break; }
+        score += 3; terms.push(near);
+      }
+      if (score >= 0) out.push({ r, score, terms, tokens });
+    }
+    return out.sort((a, b) => b.score - a.score || b.r.date - a.r.date);
+  }
+  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  function snippetFor(r, terms, tokens) {
+    const text = r.ev.content.replace(NOSTR_RE, "").replace(/!\[[^\]]*]\([^)]*\)|https?:\/\/\S+|[#*_>`=]+/g, " ").replace(/\s+/g, " ");
+    const words = terms.filter((t) => !/^\d+$/.test(t));
+    // prefer showing the whole phrase ("zap.stream"), then any single matched word
+    const phraseRe = tokens.length > 1 ? new RegExp(tokens.map(escRe).join("[^\\p{L}\\p{N}]+"), "iu") : null;
+    const m = (phraseRe && text.match(phraseRe)) || (words.length && text.match(new RegExp(words.map(escRe).join("|"), "i")));
+    if (!m) { // matched only through someone's name (they're mentioned by npub) → say so
+      const who = searchIndex(r).people.find((p) => tokens.some((t) => norm(p).includes(" " + t)));
+      return who ? `Mentions <mark>@${esc(who)}</mark>` : "";
+    }
+    const s = Math.max(0, m.index - 50);
+    const part = (s ? "…" : "") + text.slice(s, m.index + m[0].length + 100) + "…";
+    const hl = [phraseRe && phraseRe.source, ...words.map(escRe)].filter(Boolean).join("|");
+    return esc(part).replace(new RegExp(`(${hl})`, "giu"), "<mark>$1</mark>");
+  }
+
   function renderList() {
-    const q = $("search").value.trim().toLowerCase();
-    const items = q ? recaps.filter((r) => r.lower.includes(q)) : recaps;
-    $("count").textContent = recaps.length ? (q ? `${items.length} of ${recaps.length}` : `${recaps.length} recaps`) : "";
+    const query = $("search").value.trim();
+    const results = search(query);
+    const items = results ? results.map((x) => x.r) : recaps;
+    const searching = !!results;
+    $("hero").hidden = searching;
+    $("list-heading").textContent = searching ? `Results for “${query}”` : "All recaps";
+    $("count").textContent = !recaps.length ? "" : searching ? `${items.length} of ${recaps.length} recaps` : `${recaps.length} recaps`;
+    $("no-results").hidden = !(searching && !items.length && recaps.length);
+    $("no-results").textContent = `No recaps match “${query}”. Try fewer or different words.`;
+    if (!searching) renderLatest();
     // Skip redrawing when nothing changed, so cover images that are loading aren't restarted.
-    const sig = q + "|" + items.map((r) => r.ev.id + (r.issue ?? "")).join(",");
+    const sig = query + "|" + items.map((r) => r.ev.id + (r.issue ?? "")).join(",");
     if (sig === renderList.sig) return;
     renderList.sig = sig;
+    const hitFor = new Map(results ? results.map((x) => [x.r, x]) : []);
     $("list").innerHTML = items.map((r) => {
-      let snippet = "";
-      if (q) {
-        const i = r.lower.indexOf(q, r.title.length);
-        if (i > -1) {
-          const raw = (r.title + "\n" + r.ev.content);
-          const s = Math.max(0, i - 60);
-          const part = raw.slice(s, i + q.length + 80).replace(/\s+/g, " ");
-          const at = i - s;
-          snippet = `<div class="snippet">…${esc(part.slice(0, at))}<mark>${esc(part.slice(at, at + q.length))}</mark>${esc(part.slice(at + q.length))}…</div>`;
-        }
-      }
+      const sn = searching ? snippetFor(r, hitFor.get(r).terms, hitFor.get(r).tokens) : "";
+      const snippet = sn ? `<div class="snippet">${sn}</div>` : "";
       const badge = r.issue != null ? "#" + r.issue : r.monthly ? "M" : "•";
       const img = r.cover ? `<img src="${esc(thumb(r.cover))}" data-orig="${esc(r.cover)}" alt="" loading="lazy" decoding="async" onerror="recapImgError(this)">` : "";
       return `<li><a class="card" href="#/r/${encodeURIComponent(r.d)}" title="${esc(r.title)}">
@@ -254,6 +337,41 @@
         </div>
       </a></li>`;
     }).join("");
+  }
+
+  /* ---------- latest recap feature (under the banner) ---------- */
+  const fmtLong = (s) => new Date(s * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  function plainText(content) {
+    return content.replace(NOSTR_RE, " ").replace(/!\[[^\]]*]\([^)]*\)/g, " ").replace(/\[([^\]]*)]\([^)]*\)/g, "$1")
+      .replace(/https?:\/\/\S+/g, " ").replace(/^[#>*\-=\s]+/gm, "").replace(/[*_`]+/g, "").replace(/\s+/g, " ").trim();
+  }
+  function renderLatest() {
+    const el = $("latest"), r = recaps[0];
+    if (!r) { el.hidden = true; return; }
+    const key = r.ev.id + (r.issue ?? "") + (recaps[1] ? recaps[1].ev.id : "");
+    el.hidden = false;
+    if (el.dataset.key === key) return;
+    el.dataset.key = key;
+    const href = "#/r/" + encodeURIComponent(r.d), prev = recaps[1];
+    const label = r.issue != null ? `#${r.issue}` : r.monthly ? "Monthly edition" : "";
+    const text = plainText(r.ev.content);
+    const excerpt = r.summary || (text.length > 230 ? text.slice(0, 230).replace(/\s\S*$/, "") + "…" : text);
+    const minutes = Math.max(1, Math.round(text.split(" ").length / 220));
+    const img = r.cover ? `<img src="${esc(thumb(r.cover))}" data-orig="${esc(r.cover)}" alt="" decoding="async" onerror="recapImgError(this)">` : "";
+    el.innerHTML = `
+      <a class="latest-cover" href="${href}" tabindex="-1" aria-hidden="true">
+        <div class="cover-fallback"><img src="logo.svg" alt=""><span>${esc(label)}</span></div>${img}
+      </a>
+      <div class="latest-body">
+        <span class="eyebrow"><span class="pulse" aria-hidden="true"></span>Latest recap</span>
+        <h2><a href="${href}">${r.monthly ? "Monthly" : "Weekly"} Nostr Recap ${esc(label)}</a></h2>
+        <p class="latest-meta">${fmtLong(r.date)} · ${minutes} min read</p>
+        <p class="latest-excerpt">${esc(excerpt)}</p>
+        <div class="latest-actions">
+          <a class="btn primary" href="${href}">Read the latest recap →</a>
+          ${prev ? `<a class="btn ghost" href="#/r/${encodeURIComponent(prev.d)}">Previous${prev.issue != null ? " #" + prev.issue : ""}</a>` : ""}
+        </div>
+      </div>`;
   }
 
   const NOSTR_RE = /nostr:((?:npub|nprofile|note|nevent|naddr)1[02-9ac-hj-np-z]+)/g;
@@ -432,7 +550,23 @@
       const next = dark ? "light" : "dark";
       document.documentElement.dataset.theme = next; save("theme", next);
     };
-    $("search").addEventListener("input", renderList);
+    document.querySelector(".brand").addEventListener("click", () => { $("search").value = ""; renderList(); });
+    // Search lives in the top bar: typing from a recap page jumps back to the results.
+    let typing;
+    $("search").addEventListener("input", () => {
+      clearTimeout(typing);
+      typing = setTimeout(() => {
+        if (location.hash.startsWith("#/r/")) location.hash = "#/";
+        else { renderList(); window.scrollTo(0, 0); }
+      }, 140);
+    });
+    $("search").addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { $("search").value = ""; renderList(); $("search").blur(); }
+      if (e.key === "Enter") { $("search").blur(); }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "/" && !/input|textarea/i.test(document.activeElement.tagName)) { e.preventDefault(); $("search").focus(); }
+    });
     $("toc").addEventListener("click", (e) => {
       const t = e.target.closest("[data-target]");
       if (t) { e.preventDefault(); document.getElementById(t.dataset.target).scrollIntoView({ behavior: "smooth" }); }
