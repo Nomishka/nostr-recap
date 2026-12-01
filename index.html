@@ -5,6 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Nostr Recap</title>
   <meta name="description" content="Archive of every weekly Nostr Recap.">
+  <link rel="icon" type="image/svg+xml" href="logo.svg">
+  <link rel="icon" type="image/png" sizes="64x64" href="favicon.png">
+  <link rel="apple-touch-icon" href="logo.jpg">
+  <meta property="og:title" content="Weekly Nostr Recap">
+  <meta property="og:description" content="Every weekly recap of what happened on Nostr, in one place.">
+  <meta property="og:image" content="https://nomishka.github.io/nostr-recap/logo.jpg">
+  <meta property="og:url" content="https://nomishka.github.io/nostr-recap/">
+  <meta name="twitter:card" content="summary">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400&display=swap">
   <link rel="stylesheet" href="style.css">
@@ -12,7 +20,7 @@
 <body>
   <header class="top">
     <a class="brand" href="#/">
-      <span class="logo" aria-hidden="true">⚡</span>
+      <img class="logo" src="logo.svg" alt="" width="32" height="32">
       <span id="site-title">Nostr Recap</span>
     </a>
     <button id="theme-toggle" class="icon-btn" aria-label="Toggle dark mode">◐</button>
@@ -21,6 +29,7 @@
   <main id="app">
     <section id="list-view">
       <div class="hero">
+        <img class="hero-logo" src="logo.svg" alt="Weekly Nostr Recap logo" width="148" height="148">
         <h1 id="hero-title">Nostr Recap</h1>
         <p id="hero-tagline"></p>
         <div class="search-row">
