@@ -30,6 +30,10 @@ window.RECAP_CONFIG = {
     "wss://user.kindpag.es",
   ],
 
+  // Cover thumbnails in the grid are resized by this free image service so the page stays fast.
+  // {url} is replaced by the original image address. Set to "" to load the full-size originals.
+  imageProxy: "https://wsrv.nl/?url={url}&w=720&h=480&fit=cover&output=webp&q=78",
+
   // Where nostr:npub… / nostr:nevent… links in the recaps point to.
   nostrLinkBase: "https://njump.me/",
 

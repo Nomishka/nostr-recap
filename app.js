@@ -179,15 +179,23 @@
     if (ev.kind === 1) {
       const n = noteRecap(ev);
       return { ev, d: ev.id, title: n.title, published: ev.created_at, date: n.date, issue: n.issue, monthly: n.monthly,
-        summary: "", image: "", lower: (n.title + "\n" + ev.content).toLowerCase() };
+        summary: "", image: "", cover: firstImage(ev.content), lower: (n.title + "\n" + ev.content).toLowerCase() };
     }
     const title = (tag(ev, "title") || "Untitled").replace(/\s+/g, " ").trim();
     const published = Number(tag(ev, "published_at")) || ev.created_at;
     const ed = title.match(/(\d+)(?:st|nd|rd|th)\s+edition/i) || title.match(/#\s?(\d+)/);
     return { ev, d: tag(ev, "d") || ev.id, title, published, date: titleDate(title) || published,
       issue: ed ? Number(ed[1]) : null, monthly: false,
-      summary: tag(ev, "summary") || "", image: tag(ev, "image") || "", lower: (title + "\n" + ev.content).toLowerCase() };
+      summary: tag(ev, "summary") || "", image: tag(ev, "image") || "",
+      cover: tag(ev, "image") || firstImage(ev.content), lower: (title + "\n" + ev.content).toLowerCase() };
   }
+  const firstImage = (text) => (text.match(/https?:\/\/[^\s)<>"']+\.(?:png|jpe?g|gif|webp|avif)/i) || [""])[0];
+  /* small thumbnail through the configured resizing proxy (falls back to the original on error) */
+  const thumb = (url) => (CFG.imageProxy ? CFG.imageProxy.replace("{url}", encodeURIComponent(url)) : url);
+  window.recapImgError = (img) => {
+    if (img.dataset.orig && img.src !== img.dataset.orig) { img.src = img.dataset.orig; delete img.dataset.orig; }
+    else img.remove(); // the logo tile underneath shows instead
+  };
   function rebuild() {
     const seen = new Map(); // same title published twice → keep the newest
     for (const item of [...byD.values()].map(toItem)) {
@@ -216,6 +224,10 @@
     const q = $("search").value.trim().toLowerCase();
     const items = q ? recaps.filter((r) => r.lower.includes(q)) : recaps;
     $("count").textContent = recaps.length ? (q ? `${items.length} of ${recaps.length}` : `${recaps.length} recaps`) : "";
+    // Skip redrawing when nothing changed, so cover images that are loading aren't restarted.
+    const sig = q + "|" + items.map((r) => r.ev.id + (r.issue ?? "")).join(",");
+    if (sig === renderList.sig) return;
+    renderList.sig = sig;
     $("list").innerHTML = items.map((r) => {
       let snippet = "";
       if (q) {
@@ -228,9 +240,18 @@
           snippet = `<div class="snippet">…${esc(part.slice(0, at))}<mark>${esc(part.slice(at, at + q.length))}</mark>${esc(part.slice(at + q.length))}…</div>`;
         }
       }
-      return `<li><a class="card" href="#/r/${encodeURIComponent(r.d)}">
-        <span class="issue-no">${r.issue != null ? "#" + r.issue : r.monthly ? "M" : "•"}</span>
-        <span><h2>${esc(r.title)}</h2><span class="sub">${fmtDate(r.date)}</span>${snippet}</span>
+      const badge = r.issue != null ? "#" + r.issue : r.monthly ? "M" : "•";
+      const img = r.cover ? `<img src="${esc(thumb(r.cover))}" data-orig="${esc(r.cover)}" alt="" loading="lazy" decoding="async" onerror="recapImgError(this)">` : "";
+      return `<li><a class="card" href="#/r/${encodeURIComponent(r.d)}" title="${esc(r.title)}">
+        <div class="cover"><div class="cover-fallback"><img src="logo.svg" alt=""><span>${badge}</span></div>${img}</div>
+        <div class="info">
+          <span class="issue-no">${badge}</span>
+          <div class="info-text">
+            <h2 class="visually-hidden">${esc(r.title)}</h2>
+            <div class="when">${fmtDate(r.date)}</div>
+            ${snippet || `<div class="kind">${r.monthly ? "Monthly Nostr Recap" : "Weekly Nostr Recap"}</div>`}
+          </div>
+        </div>
       </a></li>`;
     }).join("");
   }
