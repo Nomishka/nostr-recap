@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nostr Recap</title>
+  <meta name="description" content="Archive of every weekly Nostr Recap.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400&display=swap">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="#/">
+      <span class="logo" aria-hidden="true">⚡</span>
+      <span id="site-title">Nostr Recap</span>
+    </a>
+    <button id="theme-toggle" class="icon-btn" aria-label="Toggle dark mode">◐</button>
+  </header>
+
+  <main id="app">
+    <section id="list-view">
+      <div class="hero">
+        <h1 id="hero-title">Nostr Recap</h1>
+        <p id="hero-tagline"></p>
+        <div class="search-row">
+          <input id="search" type="search" placeholder="Search all recaps (title or text)…" autocomplete="off">
+          <span id="count" class="muted"></span>
+        </div>
+      </div>
+      <div id="status" class="status"></div>
+      <ol id="list" class="list"></ol>
+    </section>
+
+    <article id="detail-view" hidden>
+      <a class="back" href="#/">← All recaps</a>
+      <header class="article-head">
+        <p class="meta" id="detail-meta"></p>
+        <h1 id="detail-title"></h1>
+        <img id="detail-image" alt="" hidden>
+        <nav class="pager">
+          <a id="prev-link" href="#/">← Older</a>
+          <a id="open-nostr" target="_blank" rel="noopener">Open on Nostr ↗</a>
+          <a id="next-link" href="#/">Newer →</a>
+        </nav>
+      </header>
+      <aside id="toc" class="toc" hidden></aside>
+      <div id="detail-body" class="prose"></div>
+    </article>
+  </main>
+
+  <footer class="foot muted">
+    Pulled live from Nostr relays (NIP-23 long-form). Zap the author on Nostr if you find this useful.
+  </footer>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

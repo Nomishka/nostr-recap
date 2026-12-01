@@ -1,0 +1,457 @@
+/* Nostr Recap archive: reads NIP-23 long-form articles (kind 30023) from relays. */
+(() => {
+  "use strict";
+  const CFG = window.RECAP_CONFIG;
+  // Optional preview overrides: ?npub=npub1…&filter=Some%20Title
+  const qs = new URLSearchParams(location.search);
+  if (qs.get("npub")) CFG.npub = qs.get("npub");
+  if (qs.has("filter")) CFG.titleFilter = qs.get("filter");
+  const CACHE_KEY = "recap-archive-v1";
+  const NAMES_KEY = "recap-names-v1";
+  const EMBEDS_KEY = "recap-embeds-v1";
+  const $ = (id) => document.getElementById(id);
+
+  /* ---------- bech32 (NIP-19) ---------- */
+  const CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+  const GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  function polymod(values) {
+    let chk = 1;
+    for (const v of values) {
+      const top = chk >> 25;
+      chk = ((chk & 0x1ffffff) << 5) ^ v;
+      for (let i = 0; i < 5; i++) if ((top >> i) & 1) chk ^= GEN[i];
+    }
+    return chk;
+  }
+  const hrpExpand = (hrp) => [...hrp].map((c) => c.charCodeAt(0) >> 5).concat([0], [...hrp].map((c) => c.charCodeAt(0) & 31));
+  function convertBits(data, from, to, pad) {
+    let acc = 0, bits = 0; const out = []; const maxv = (1 << to) - 1;
+    for (const v of data) {
+      acc = (acc << from) | v; bits += from;
+      while (bits >= to) { bits -= to; out.push((acc >> bits) & maxv); }
+    }
+    if (pad && bits > 0) out.push((acc << (to - bits)) & maxv);
+    return out;
+  }
+  function bech32Decode(str) {
+    str = str.toLowerCase();
+    const pos = str.lastIndexOf("1");
+    const hrp = str.slice(0, pos);
+    const data = [...str.slice(pos + 1)].map((c) => CHARSET.indexOf(c));
+    if (data.includes(-1) || polymod(hrpExpand(hrp).concat(data)) !== 1) throw new Error("Invalid bech32: " + str);
+    return { hrp, bytes: convertBits(data.slice(0, -6), 5, 8, false) };
+  }
+  function bech32Encode(hrp, bytes) {
+    const data = convertBits(bytes, 8, 5, true);
+    const values = hrpExpand(hrp).concat(data, [0, 0, 0, 0, 0, 0]);
+    const mod = polymod(values) ^ 1;
+    const checksum = [0, 1, 2, 3, 4, 5].map((i) => (mod >> (5 * (5 - i))) & 31);
+    return hrp + "1" + data.concat(checksum).map((d) => CHARSET[d]).join("");
+  }
+  const toHex = (bytes) => bytes.map((b) => b.toString(16).padStart(2, "0")).join("");
+  const fromHex = (hex) => hex.match(/../g).map((h) => parseInt(h, 16));
+  function naddrFor(ev) {
+    const d = [...new TextEncoder().encode(tag(ev, "d") || "")];
+    const tlv = [0, d.length, ...d];
+    const relay = [...new TextEncoder().encode(CFG.relays[0])];
+    tlv.push(1, relay.length, ...relay);
+    tlv.push(2, 32, ...fromHex(ev.pubkey));
+    tlv.push(3, 4, 0, 0, 0x75, 0x37); // kind 30023
+    return bech32Encode("naddr", tlv);
+  }
+  function tlv(bytes) {
+    const out = {};
+    for (let i = 0; i + 1 < bytes.length;) {
+      const t = bytes[i], l = bytes[i + 1];
+      (out[t] = out[t] || []).push(bytes.slice(i + 2, i + 2 + l));
+      i += 2 + l;
+    }
+    return out;
+  }
+  const utf8 = (bytes) => new TextDecoder().decode(new Uint8Array(bytes));
+  /* note1 / nevent1 / naddr1 → a relay filter plus relay hints */
+  function pointerFrom(bech) {
+    const { hrp, bytes } = bech32Decode(bech);
+    if (hrp === "note") return { filter: { ids: [toHex(bytes)] }, relays: [] };
+    const t = tlv(bytes);
+    const relays = (t[1] || []).map(utf8).filter((r) => r.startsWith("wss://"));
+    if (hrp === "nevent") return { filter: { ids: [toHex(t[0][0])] }, relays };
+    if (hrp === "naddr") {
+      const kind = t[3][0].reduce((a, b) => a * 256 + b, 0);
+      return { filter: { kinds: [kind], authors: [toHex(t[2][0])], "#d": [utf8(t[0][0])] }, relays };
+    }
+    return null;
+  }
+  /* pubkey hex from npub1… or nprofile1… */
+  function pubkeyFrom(bech) {
+    const { hrp, bytes } = bech32Decode(bech);
+    if (hrp === "npub") return toHex(bytes);
+    if (hrp === "nprofile") {
+      for (let i = 0; i < bytes.length;) {
+        const t = bytes[i], l = bytes[i + 1];
+        if (t === 0) return toHex(bytes.slice(i + 2, i + 2 + l));
+        i += 2 + l;
+      }
+    }
+    return null;
+  }
+
+  /* ---------- relay fetching ---------- */
+  function query(filter, { onEvent, timeout = 9000, relays = CFG.relays } = {}) {
+    return Promise.all(relays.map((url) => new Promise((resolve) => {
+      let ws; const sub = "r" + Math.random().toString(36).slice(2, 8);
+      const done = () => { try { ws.close(); } catch {} resolve(); };
+      const timer = setTimeout(done, timeout);
+      try { ws = new WebSocket(url); } catch { clearTimeout(timer); return resolve(); }
+      ws.onopen = () => ws.send(JSON.stringify(["REQ", sub, filter]));
+      ws.onmessage = (m) => {
+        let msg; try { msg = JSON.parse(m.data); } catch { return; }
+        if (msg[0] === "EVENT" && msg[1] === sub) onEvent(msg[2]);
+        if (msg[0] === "EOSE" || msg[0] === "CLOSED") { clearTimeout(timer); done(); }
+      };
+      ws.onerror = () => { clearTimeout(timer); done(); };
+    })));
+  }
+
+  /* ---------- state ---------- */
+  const tag = (ev, name) => (ev.tags.find((t) => t[0] === name) || [])[1];
+  const byD = new Map();
+  let names = load(NAMES_KEY) || {};
+  let recaps = [];
+
+  function load(key) { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } }
+  function save(key, val) { try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch { return false; } }
+
+  /* ---------- recaps posted as regular notes (kind 1) ---------- */
+  const ORD = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth", "eleventh", "twelfth",
+    "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth"];
+  const ordSuffix = (n) => n + (n % 100 >= 11 && n % 100 <= 13 ? "th" : { 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th");
+  function nearestMonday(ts) {
+    const d = new Date(ts * 1000);
+    const back = (d.getUTCDay() + 6) % 7; // days since Monday
+    const shift = back <= 3 ? -back : 7 - back;
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + shift, 12) / 1000;
+  }
+  function noteRecap(ev) {
+    const c = ev.content;
+    if (c.length < 8000) return null;
+    if (!/nostr recap|weekly recap/i.test(c) && !(/quote of the week/i.test(c) && /community highlights/i.test(c))) return null;
+    const head = c.slice(0, 1500);
+    const monthly = /monthly nostr recap/i.test(head.slice(0, 400));
+    const ed = head.match(/\b(\d+)(?:st|nd|rd|th)\s+edition/i) || head.match(new RegExp(`\\b(${ORD.join("|")})\\s+edition`, "i"));
+    const issue = !ed || monthly ? null : /\d/.test(ed[1]) ? Number(ed[1]) : ORD.indexOf(ed[1].toLowerCase()) + 1;
+    const date = monthly ? ev.created_at : titleDate(head.slice(0, 600)) || nearestMonday(ev.created_at);
+    const when = new Date(date * 1000);
+    const month = when.toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+    const title = monthly ? `🗞️ The Latest on the Nostr: Monthly Nostr Recap (${month})`
+      : `🗞️ The Latest on the Nostr: Weekly Nostr Recap (${ordSuffix(when.getUTCDate())} ${month})`;
+    return { title, date, issue, monthly };
+  }
+
+  function accept(ev) {
+    if (ev.kind === 1) {
+      if (byD.has(ev.id) || !noteRecap(ev)) return false;
+      byD.set(ev.id, ev);
+      return true;
+    }
+    if (ev.kind !== 30023) return false;
+    const title = tag(ev, "title") || "";
+    if (CFG.titleFilter && !new RegExp(CFG.titleFilter, "i").test(title)) return false;
+    const d = tag(ev, "d") || ev.id;
+    const prev = byD.get(d);
+    if (prev && prev.created_at >= ev.created_at) return false;
+    byD.set(d, ev);
+    return true;
+  }
+  const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+  const WEEK = 7 * 86400;
+  /* "23rd November 2026" / "16 December 2024" in the title → unix seconds (UTC noon) */
+  const MONTH_RE = "(january|february|march|april|may|june|july|august|september|october|november|december)";
+  /* "23rd November 2026", "16 December 2024" or "January 27th, 2025" → unix seconds (UTC noon) */
+  function titleDate(text) {
+    let m = text.match(new RegExp(`(\\d{1,2})(?:st|nd|rd|th)?\\s+${MONTH_RE}\\s+(\\d{4})`, "i"));
+    if (m) return Date.UTC(+m[3], MONTHS.indexOf(m[2].toLowerCase()), +m[1], 12) / 1000;
+    m = text.match(new RegExp(`${MONTH_RE}\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})`, "i"));
+    return m ? Date.UTC(+m[3], MONTHS.indexOf(m[1].toLowerCase()), +m[2], 12) / 1000 : null;
+  }
+  const dayKey = (ts) => new Date(ts * 1000).toISOString().slice(0, 10);
+  function toItem(ev) {
+    if (ev.kind === 1) {
+      const n = noteRecap(ev);
+      return { ev, d: ev.id, title: n.title, published: ev.created_at, date: n.date, issue: n.issue, monthly: n.monthly,
+        summary: "", image: "", lower: (n.title + "\n" + ev.content).toLowerCase() };
+    }
+    const title = (tag(ev, "title") || "Untitled").replace(/\s+/g, " ").trim();
+    const published = Number(tag(ev, "published_at")) || ev.created_at;
+    const ed = title.match(/(\d+)(?:st|nd|rd|th)\s+edition/i) || title.match(/#\s?(\d+)/);
+    return { ev, d: tag(ev, "d") || ev.id, title, published, date: titleDate(title) || published,
+      issue: ed ? Number(ed[1]) : null, monthly: false,
+      summary: tag(ev, "summary") || "", image: tag(ev, "image") || "", lower: (title + "\n" + ev.content).toLowerCase() };
+  }
+  function rebuild() {
+    const seen = new Map(); // same title published twice → keep the newest
+    for (const item of [...byD.values()].map(toItem)) {
+      const key = item.title.toLowerCase();
+      if (!seen.has(key) || seen.get(key).ev.created_at < item.ev.created_at) seen.set(key, item);
+    }
+    // If a week exists both as an article and as a note, keep the article.
+    const articleDays = new Set([...seen.values()].filter((r) => r.ev.kind === 30023).map((r) => dayKey(r.date)));
+    recaps = [...seen.values()].filter((r) => r.ev.kind !== 1 || !articleDays.has(dayKey(r.date)))
+      .sort((a, b) => b.date - a.date || (a.monthly ? -1 : 1));
+    // Recaps without an edition number: count weeks from the nearest numbered recap (within 8 weeks).
+    const anchors = recaps.filter((r) => r.issue != null);
+    for (const r of recaps) {
+      if (r.issue != null || r.monthly || !anchors.length) continue;
+      const a = anchors.reduce((x, y) => (Math.abs(y.date - r.date) < Math.abs(x.date - r.date) ? y : x));
+      const weeks = Math.round((r.date - a.date) / WEEK);
+      if (Math.abs(weeks) <= 8) r.issue = a.issue + weeks;
+    }
+  }
+
+  /* ---------- rendering ---------- */
+  const fmtDate = (s) => new Date(s * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  const esc = (s) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  function renderList() {
+    const q = $("search").value.trim().toLowerCase();
+    const items = q ? recaps.filter((r) => r.lower.includes(q)) : recaps;
+    $("count").textContent = recaps.length ? (q ? `${items.length} of ${recaps.length}` : `${recaps.length} recaps`) : "";
+    $("list").innerHTML = items.map((r) => {
+      let snippet = "";
+      if (q) {
+        const i = r.lower.indexOf(q, r.title.length);
+        if (i > -1) {
+          const raw = (r.title + "\n" + r.ev.content);
+          const s = Math.max(0, i - 60);
+          const part = raw.slice(s, i + q.length + 80).replace(/\s+/g, " ");
+          const at = i - s;
+          snippet = `<div class="snippet">…${esc(part.slice(0, at))}<mark>${esc(part.slice(at, at + q.length))}</mark>${esc(part.slice(at + q.length))}…</div>`;
+        }
+      }
+      return `<li><a class="card" href="#/r/${encodeURIComponent(r.d)}">
+        <span class="issue-no">${r.issue != null ? "#" + r.issue : r.monthly ? "M" : "•"}</span>
+        <span><h2>${esc(r.title)}</h2><span class="sub">${fmtDate(r.date)}</span>${snippet}</span>
+      </a></li>`;
+    }).join("");
+  }
+
+  const NOSTR_RE = /nostr:((?:npub|nprofile|note|nevent|naddr)1[02-9ac-hj-np-z]+)/g;
+  function mentionLabel(bech) {
+    try {
+      const pk = pubkeyFrom(bech);
+      if (pk && names[pk]) return "@" + names[pk];
+    } catch {}
+    return bech.startsWith("npub") || bech.startsWith("nprofile") ? "@" + bech.slice(0, 12) + "…" : bech.slice(0, 14) + "…";
+  }
+  function toHtml(content) {
+    let md = content
+      // a line that is only an image URL becomes an image
+      .replace(/^(https?:\/\/\S+\.(?:png|jpe?g|gif|webp|avif))\s*$/gim, "![]($1)")
+      // a line that is only a video URL becomes a video
+      .replace(/^(https?:\/\/\S+\.(?:mp4|webm|mov))\s*$/gim, '<video src="$1" controls preload="metadata"></video>')
+      // an embedded note/article on its own line becomes a quote card (filled in by loadEmbeds)
+      .replace(/^[ \t]*nostr:((?:note|nevent|naddr)1[02-9ac-hj-np-z]+)[ \t]*$/gim,
+        (_, b) => `<div class="embed" data-embed="${b}"><a href="${CFG.nostrLinkBase}${b}" target="_blank" rel="noopener">Loading note…</a></div>`)
+      .replace(NOSTR_RE, (_, b) => `<a class="mention" data-bech="${b}" href="${CFG.nostrLinkBase}${b}" target="_blank" rel="noopener">${esc(mentionLabel(b))}</a>`);
+    const html = marked.parse(md, { gfm: true, breaks: true });
+    return DOMPurify.sanitize(html, { ADD_TAGS: ["video"], ADD_ATTR: ["target", "controls", "preload", "data-bech", "data-embed"] });
+  }
+
+  /* Recaps posted as notes are plain text; turn their layout conventions into markdown. */
+  function noteToMarkdown(text) {
+    const RULE = "(?:=[ \\t]*){3,}"; // "=====" or "= = = ="
+    return text
+      .replace(/^[ \t]+/gm, "") // centered lines would otherwise become code blocks
+      .replace(new RegExp(`^${RULE}\\n(.+)\\n${RULE}$`, "gm"), "\n## $1\n") // boxed section title → heading
+      .replace(new RegExp(`^${RULE}$`, "gm"), "\n---\n"); // leftover rule lines → divider
+  }
+
+  function renderDetail(d) {
+    const idx = recaps.findIndex((r) => r.d === d);
+    const r = recaps[idx];
+    $("list-view").hidden = true;
+    $("detail-view").hidden = false;
+    if (!r) {
+      $("detail-title").textContent = byD.size ? "Recap not found" : "Loading…";
+      $("detail-body").innerHTML = ""; $("toc").hidden = true;
+      return;
+    }
+    document.title = r.title;
+    $("detail-title").textContent = r.title;
+    $("detail-meta").textContent = (r.issue != null ? `Issue #${r.issue} · ` : "") + fmtDate(r.date);
+    $("detail-image").hidden = !r.image;
+    if (r.image) $("detail-image").src = r.image;
+    $("open-nostr").href = CFG.nostrLinkBase + (r.ev.kind === 1 ? bech32Encode("note", fromHex(r.ev.id)) : naddrFor(r.ev));
+    setPager($("prev-link"), recaps[idx + 1]);
+    setPager($("next-link"), recaps[idx - 1]);
+
+    const body = $("detail-body");
+    body.innerHTML = toHtml(r.ev.kind === 1 ? noteToMarkdown(r.ev.content) : r.ev.content);
+    body.querySelectorAll("a[href^='http']").forEach((a) => { a.target = "_blank"; a.rel = "noopener"; });
+    // Only real top-level headings make a useful contents list; item-level ### headings are skipped.
+    const heads = [...body.querySelectorAll("h1, h2")];
+    heads.forEach((h, i) => (h.id = "s" + i));
+    $("toc").hidden = heads.length < 3 || heads.length > 25;
+    $("toc").innerHTML = "<strong>In this issue</strong><ul>" +
+      heads.map((h) => `<li><a href="#/r/${encodeURIComponent(d)}" data-target="${h.id}">${esc(h.textContent)}</a></li>`).join("") + "</ul>";
+    loadEmbeds(body).then(() => resolveNames(body));
+  }
+
+  /* ---------- embedded notes ---------- */
+  const embedCache = load(EMBEDS_KEY) || {};
+  function noteText(content) {
+    let text = esc(content.length > 600 ? content.slice(0, 600) + "…" : content);
+    let img = "";
+    text = text.replace(/https?:\/\/[^\s<]+/g, (u) => {
+      if (/\.(png|jpe?g|gif|webp|avif)(\?\S*)?$/i.test(u)) { if (!img) img = `<img src="${u}" alt="" loading="lazy">`; return ""; }
+      return `<a href="${u}" target="_blank" rel="noopener">${u.replace(/^https?:\/\//, "").slice(0, 48)}</a>`;
+    });
+    text = text.replace(NOSTR_RE, (_, b) =>
+      /^(npub|nprofile)/.test(b) ? `<a class="mention" data-bech="${b}" href="${CFG.nostrLinkBase}${b}" target="_blank" rel="noopener">${esc(mentionLabel(b))}</a>` : "");
+    return `<div class="embed-text">${text.trim().replace(/\n{2,}/g, "\n\n")}</div>${img}`;
+  }
+  function fillEmbed(el, ev) {
+    const bech = el.dataset.embed;
+    const npub = bech32Encode("npub", fromHex(ev.pubkey));
+    const title = ev.kind === 30023 ? tag(ev, "title") : "";
+    el.innerHTML = DOMPurify.sanitize(
+      `<div class="embed-head"><a class="mention" data-bech="${npub}" href="${CFG.nostrLinkBase}${npub}" target="_blank" rel="noopener">${esc(mentionLabel(npub))}</a>
+       <span class="muted">${fmtDate(ev.created_at)}</span></div>` +
+      (title ? `<strong>${esc(title)}</strong><div class="embed-text">${esc(tag(ev, "summary") || "")}</div>` : noteText(ev.content)) +
+      `<a class="embed-open" href="${CFG.nostrLinkBase}${bech}" target="_blank" rel="noopener">View on Nostr ↗</a>`,
+      { ADD_ATTR: ["target", "data-bech"] });
+  }
+  async function loadEmbeds(root) {
+    const els = [...root.querySelectorAll("[data-embed]")];
+    const missing = [];
+    for (const el of els) {
+      if (embedCache[el.dataset.embed]) fillEmbed(el, embedCache[el.dataset.embed]);
+      else missing.push(el);
+    }
+    if (!missing.length) return;
+    // One batched request for all notes by id; articles (naddr) need their own filter each.
+    const byId = new Map(), addrs = [], hints = new Set();
+    for (const el of missing) {
+      let p; try { p = pointerFrom(el.dataset.embed); } catch {}
+      if (!p) continue;
+      p.relays.slice(0, 2).forEach((r) => hints.add(r.replace(/\/$/, "")));
+      if (p.filter.ids) byId.set(p.filter.ids[0], el); else addrs.push({ el, p });
+    }
+    const relays = [...new Set([...CFG.relays, ...hints])].slice(0, 12);
+    const found = new Map();
+    const jobs = [];
+    if (byId.size) jobs.push(query({ ids: [...byId.keys()] }, { relays, timeout: 7000, onEvent: (ev) => {
+      if (byId.has(ev.id)) found.set(byId.get(ev.id), ev);
+    } }));
+    for (const { el, p } of addrs) jobs.push(query(p.filter, { relays, timeout: 7000, onEvent: (ev) => {
+      if (!found.has(el) || ev.created_at > found.get(el).created_at) found.set(el, ev);
+    } }));
+    await Promise.all(jobs);
+    for (const el of missing) {
+      const ev = found.get(el);
+      if (ev) { embedCache[el.dataset.embed] = ev; fillEmbed(el, ev); }
+      else el.querySelector("a").textContent = "View this note on Nostr ↗";
+    }
+    save(EMBEDS_KEY, embedCache);
+  }
+  function setPager(a, r) {
+    a.classList.toggle("disabled", !r);
+    if (r) a.href = "#/r/" + encodeURIComponent(r.d);
+  }
+
+  /* fetch kind-0 profiles for mentions we don't have names for yet */
+  async function resolveNames(root) {
+    const pks = new Set();
+    root.querySelectorAll(".mention[data-bech]").forEach((a) => {
+      try { const pk = pubkeyFrom(a.dataset.bech); if (pk && !names[pk]) pks.add(pk); } catch {}
+    });
+    if (!pks.size) return;
+    const newest = {};
+    const relays = [...new Set([...CFG.relays, ...(CFG.profileRelays || [])])];
+    await query({ kinds: [0], authors: [...pks] }, { relays, timeout: 6000, onEvent: (ev) => {
+      if (newest[ev.pubkey] && newest[ev.pubkey] >= ev.created_at) return;
+      try {
+        const p = JSON.parse(ev.content);
+        const n = p.display_name || p.displayName || p.name;
+        if (n) { names[ev.pubkey] = n.trim(); newest[ev.pubkey] = ev.created_at; }
+      } catch {}
+    } });
+    save(NAMES_KEY, names);
+    root.querySelectorAll(".mention[data-bech]").forEach((a) => (a.textContent = mentionLabel(a.dataset.bech)));
+  }
+
+  /* ---------- routing ---------- */
+  let shownId = null;
+  function route(navigated) {
+    const m = location.hash.match(/^#\/r\/(.+)$/);
+    if (m) {
+      const d = decodeURIComponent(m[1]);
+      const r = recaps.find((x) => x.d === d);
+      if (navigated || !r || r.ev.id !== shownId) { renderDetail(d); shownId = r ? r.ev.id : null; }
+      if (navigated) window.scrollTo(0, 0);
+    }
+    else {
+      document.title = CFG.siteTitle;
+      $("detail-view").hidden = true; $("list-view").hidden = false;
+      renderList();
+    }
+  }
+
+  /* ---------- boot ---------- */
+  function setStatus(text, error) { $("status").textContent = text; $("status").classList.toggle("error", !!error); }
+
+  async function boot() {
+    $("site-title").textContent = $("hero-title").textContent = CFG.siteTitle;
+    $("hero-tagline").textContent = CFG.siteTagline;
+
+    const saved = load("theme");
+    if (saved) document.documentElement.dataset.theme = saved;
+    $("theme-toggle").onclick = () => {
+      const dark = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim() === "#131116";
+      const next = dark ? "light" : "dark";
+      document.documentElement.dataset.theme = next; save("theme", next);
+    };
+    $("search").addEventListener("input", renderList);
+    $("toc").addEventListener("click", (e) => {
+      const t = e.target.closest("[data-target]");
+      if (t) { e.preventDefault(); document.getElementById(t.dataset.target).scrollIntoView({ behavior: "smooth" }); }
+    });
+    window.addEventListener("hashchange", () => route(true));
+
+    let author;
+    try { author = pubkeyFrom(CFG.npub.trim()); } catch {}
+    if (!author) { setStatus("Set your npub in site/config.js to load the recaps.", true); route(); return; }
+
+    (load(CACHE_KEY) || []).forEach(accept);
+    rebuild(); route();
+    setStatus(recaps.length ? "Checking relays for new recaps…" : "Loading recaps from Nostr relays…");
+
+    let pending = false;
+    const onEvent = (ev) => {
+      if (ev.pubkey !== author || !accept(ev)) return;
+      // A timer, not requestAnimationFrame: rAF is paused in background tabs, which would leave the list empty.
+      if (!pending) { pending = true; setTimeout(() => { pending = false; rebuild(); route(); }, 150); }
+    };
+    const jobs = [query({ kinds: [30023], authors: [author], limit: 2000 }, { onEvent })];
+    // Early recaps were regular notes. They never change, so fetch them once (month by month) and cache them.
+    const nr = CFG.noteRecaps;
+    const notesKey = nr && `recap-notes-done:${author}:${nr.since}:${nr.until}`;
+    const fetchNotes = nr && !load(notesKey);
+    if (fetchNotes) {
+      jobs.push((async () => {
+        const start = Date.parse(nr.since) / 1000, end = Date.parse(nr.until) / 1000, MONTH = 31 * 86400;
+        const windows = [];
+        for (let since = start; since < end; since += MONTH) windows.push(since);
+        for (let i = 0; i < windows.length; i += 3) { // three months at a time
+          await Promise.all(windows.slice(i, i + 3).map((since) =>
+            query({ kinds: [1], authors: [author], since, until: Math.min(since + MONTH, end), limit: 5000 }, { onEvent, timeout: 12000 })));
+        }
+      })());
+    }
+    await Promise.all(jobs);
+    rebuild(); route();
+    if (save(CACHE_KEY, [...byD.values()]) && fetchNotes) save(notesKey, true);
+    setStatus(recaps.length ? "" : `No long-form articles with "${CFG.titleFilter}" in the title were found for this npub.`, !recaps.length);
+  }
+  boot();
+})();
