@@ -565,7 +565,7 @@
       <label class="zap-field">Custom amount (sats)
         <input id="zap-amount" type="number" min="1" max="1000000" step="1" inputmode="numeric" value="1000">
       </label>
-      <label class="zap-field">Comment <span class="muted">(optional)</span>
+      <label class="zap-field"><span>Comment <span class="muted">(optional)</span></span>
         <textarea id="zap-comment" maxlength="250" rows="2" placeholder="Great recap this week!"></textarea>
       </label>
       ${hasExt
@@ -647,34 +647,48 @@
       <p class="muted zap-sub">Scan with any lightning wallet, or open it on this device.</p>
       <a class="zap-qr" href="lightning:${esc(pr)}" aria-label="Open invoice in wallet">${qrSvg}</a>
       <div class="zap-pay">
-        <a class="btn primary" href="lightning:${esc(pr)}">Open in wallet</a>
+        ${window.webln ? `<button type="button" class="btn primary" id="zap-webln">⚡ Pay with browser wallet</button>` : ""}
+        <a class="btn ${window.webln ? "ghost" : "primary"}" href="lightning:${esc(pr)}">Open in wallet app</a>
         <button type="button" class="btn ghost" id="zap-copy">Copy invoice</button>
-        ${window.webln ? `<button type="button" class="btn ghost" id="zap-webln">Pay with browser wallet</button>` : ""}
       </div>
       <p class="zap-wait" id="zap-wait"><span class="pulse" aria-hidden="true"></span>Waiting for payment…</p>`;
     $("zap-copy").onclick = async () => {
       try { await navigator.clipboard.writeText(pr); $("zap-copy").textContent = "Copied ✓"; }
       catch { prompt("Copy this invoice:", pr); }
     };
-    if (window.webln) $("zap-webln").onclick = async () => {
-      try { await window.webln.enable(); await window.webln.sendPayment(pr); } catch (e) { $("zap-wait").textContent = "Browser wallet: " + (e.message || "payment not sent"); }
-    };
-    // 4. the wallet publishes a zap receipt (kind 9735) carrying this invoice once it's paid
-    if (zapCleanup) zapCleanup();
-    if (!isZap) { $("zap-wait").textContent = "This wallet doesn't publish zap receipts, so payment can't be confirmed here."; return; }
-    const stop = subscribe({ kinds: [9735], "#p": [zapTarget.author], since: Math.floor(Date.now() / 1000) - 120 }, relays, (ev) => {
-      if (tag(ev, "bolt11") !== pr) return;
-      stop(); zapCleanup = null;
+    let finished = false;
+    const done = () => {
+      if (finished || !$("zap-dialog").open) return;
+      finished = true;
+      if (zapCleanup) { zapCleanup(); zapCleanup = null; }
       $("zap-body").innerHTML = `
         <div class="zap-done">
           <div class="zap-bolt" aria-hidden="true">⚡</div>
-          <h2 id="zap-title">Zap received!</h2>
+          <h2 id="zap-title">Zap sent!</h2>
           <p>Thank you for supporting the Nostr Recap with ${fmtSats(sats)} sats.</p>
           <button type="button" class="btn primary" id="zap-finish">Close</button>
         </div>`;
       $("zap-finish").onclick = () => $("zap-dialog").close();
+    };
+    if (window.webln) $("zap-webln").onclick = async () => {
+      const btn = $("zap-webln");
+      btn.disabled = true; btn.textContent = "Confirm in your wallet…";
+      try {
+        await window.webln.enable();
+        const res = await window.webln.sendPayment(pr);
+        if (res && res.preimage !== undefined) done(); // paid; no need to wait for the receipt
+      } catch (e) {
+        btn.disabled = false; btn.textContent = "⚡ Pay with browser wallet";
+        $("zap-wait").textContent = "Browser wallet: " + (e && e.message ? e.message : "payment not sent") + ". You can also scan the QR code.";
+      }
+    };
+    // 4. the wallet publishes a zap receipt (kind 9735) carrying this invoice once it's paid
+    if (zapCleanup) zapCleanup();
+    if (!isZap) { $("zap-wait").textContent = "This wallet doesn't publish zap receipts, so payment can't be confirmed here."; return; }
+    const want = pr.toLowerCase();
+    zapCleanup = subscribe({ kinds: [9735], "#p": [zapTarget.author], since: Math.floor(Date.now() / 1000) - 120 }, relays, (ev) => {
+      if (String(tag(ev, "bolt11") || "").toLowerCase() === want) done();
     });
-    zapCleanup = stop;
   }
 
   /* ---------- footer ---------- */
@@ -692,7 +706,15 @@
     $("foot-zap").onclick = (e) => { if (zapTarget && window.HTMLDialogElement) { e.preventDefault(); openZap(); } };
     $("zap-close").onclick = () => $("zap-dialog").close();
     $("zap-dialog").addEventListener("close", () => { if (zapCleanup) { zapCleanup(); zapCleanup = null; } });
-    $("zap-dialog").addEventListener("click", (e) => { if (e.target === $("zap-dialog")) $("zap-dialog").close(); }); // click outside
+    // close only on a tap that starts and ends on the dark backdrop, never on the window's own edge
+    const outside = (e) => {
+      const b = $("zap-dialog").getBoundingClientRect();
+      return e.target === $("zap-dialog") && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom);
+    };
+    let downOutside = false;
+    $("zap-dialog").addEventListener("pointerdown", (e) => { downOutside = outside(e); });
+    $("zap-dialog").addEventListener("click", (e) => { if (downOutside && outside(e)) $("zap-dialog").close(); downOutside = false; });
+    $("detail-zap-btn").onclick = () => openZap();
 
     const show = (p) => {
       if (!p) return;
@@ -706,6 +728,7 @@
         $("foot-zap").href = "lightning:" + ln; // plain-payment fallback if scripts fail
         $("foot-zap").title = "Zap " + ln;
         $("foot-zap").hidden = false;
+        $("detail-zap").hidden = !window.HTMLDialogElement;
       }
     };
     show(load(AUTHOR_KEY));

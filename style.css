@@ -301,6 +301,9 @@ main { max-width: 1132px; margin: 0 auto; padding: 0 16px 48px; }
 }
 
 /* zap window */
+.zap-cta { margin: 40px 0 8px; padding: 22px; text-align: center; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); }
+.zap-cta p { margin: 0 0 14px; color: var(--muted); }
+.zap-cta .btn { border: 0; cursor: pointer; font: inherit; font-weight: 600; }
 .zap-dialog {
   width: min(440px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto;
   padding: 26px 24px 24px; border: 1px solid var(--border); border-radius: 20px;
@@ -336,6 +339,7 @@ main { max-width: 1132px; margin: 0 auto; padding: 0 16px 48px; }
 .zap-qr svg { display: block; width: 100%; height: auto; }
 .zap-pay { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
 .zap-pay .btn { cursor: pointer; font: inherit; font-weight: 600; }
+.zap-pay .btn:disabled { opacity: .7; cursor: default; }
 .zap-wait { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 16px 0 0; color: var(--muted); font-size: 14px; }
 .zap-done { text-align: center; padding: 8px 0; }
 .zap-done h2 { margin: 6px 0; }
