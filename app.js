@@ -436,9 +436,9 @@
       .replace(/^(https?:\/\/\S+\.(?:png|jpe?g|gif|webp|avif))\s*$/gim, "![]($1)")
       // a line that is only a video URL becomes a video
       .replace(/^(https?:\/\/\S+\.(?:mp4|webm|mov))\s*$/gim, '<video src="$1" controls preload="metadata"></video>')
-      // an embedded note/article on its own line becomes a quote card (filled in by loadEmbeds)
-      .replace(/^[ \t]*nostr:((?:note|nevent|naddr)1[02-9ac-hj-np-z]+)[ \t]*$/gim,
-        (_, b) => `<div class="embed" data-embed="${b}"><a href="${CFG.nostrLinkBase}${b}" target="_blank" rel="noopener">${t("loadingNote")}</a></div>`)
+      // an embedded note/article on its own line, also as a numbered list item ("1. nostr:…"), becomes a quote card (filled in by loadEmbeds)
+      .replace(/^[ \t]*(\d+\.[ \t]+)?nostr:((?:note|nevent|naddr)1[02-9ac-hj-np-z]+)[ \t]*$/gim,
+        (_, num, b) => `${num || ""}<div class="embed" data-embed="${b}"><a href="${CFG.nostrLinkBase}${b}" target="_blank" rel="noopener">${t("loadingNote")}</a></div>${num ? "\n" : ""}`) // the empty line ends the HTML, so list lines below it still work
       .replace(NOSTR_RE, (_, b) => `<a class="mention" data-bech="${b}" href="${CFG.nostrLinkBase}${b}" target="_blank" rel="noopener">${esc(mentionLabel(b))}</a>`);
     const html = marked.parse(md, { gfm: true, breaks: true });
     return DOMPurify.sanitize(html, { ADD_TAGS: ["video"], ADD_ATTR: ["target", "controls", "preload", "data-bech", "data-embed"] });
@@ -546,13 +546,13 @@
       let p; try { p = pointerFrom(el.dataset.embed); } catch {}
       if (!p) continue;
       p.relays.slice(0, 2).forEach((r) => hints.add(r.replace(/\/$/, "")));
-      if (p.filter.ids) byId.set(p.filter.ids[0], el); else addrs.push({ el, p });
+      if (p.filter.ids) byId.set(p.filter.ids[0], [...(byId.get(p.filter.ids[0]) || []), el]); else addrs.push({ el, p });
     }
     const relays = [...new Set([...CFG.relays, ...hints])].slice(0, 12);
     const found = new Map();
     const jobs = [];
     if (byId.size) jobs.push(query({ ids: [...byId.keys()] }, { relays, timeout: 7000, onEvent: (ev) => {
-      if (byId.has(ev.id)) found.set(byId.get(ev.id), ev);
+      (byId.get(ev.id) || []).forEach((el) => found.set(el, ev)); // the same note can appear twice
     } }));
     for (const { el, p } of addrs) jobs.push(query(p.filter, { relays, timeout: 7000, onEvent: (ev) => {
       if (!found.has(el) || ev.created_at > found.get(el).created_at) found.set(el, ev);
