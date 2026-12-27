@@ -30,6 +30,9 @@ window.RECAP_CONFIG = {
     "wss://user.kindpag.es",
   ],
 
+  // Extra relays used only to load notes shown as cards that the relays above don't have.
+  noteRelays: ["wss://nostr.wine"],
+
   // Cover thumbnails in the grid are resized by this free image service so the page stays fast.
   // {url} is replaced by the original image address. Set to "" to load the full-size originals.
   imageProxy: "https://wsrv.nl/?url={url}&w=720&h=480&fit=cover&output=webp&q=78",

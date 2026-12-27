@@ -548,7 +548,7 @@
       p.relays.slice(0, 2).forEach((r) => hints.add(r.replace(/\/$/, "")));
       if (p.filter.ids) byId.set(p.filter.ids[0], [...(byId.get(p.filter.ids[0]) || []), el]); else addrs.push({ el, p });
     }
-    const relays = [...new Set([...CFG.relays, ...hints])].slice(0, 12);
+    const relays = [...new Set([...CFG.relays, ...(CFG.noteRelays || []), ...hints])].slice(0, 12);
     const found = new Map();
     const jobs = [];
     if (byId.size) jobs.push(query({ ids: [...byId.keys()] }, { relays, timeout: 7000, onEvent: (ev) => {
