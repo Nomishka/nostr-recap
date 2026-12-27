@@ -502,8 +502,8 @@
 
   /* ---------- embedded notes ---------- */
   const embedCache = load(EMBEDS_KEY) || {};
-  function noteText(content) {
-    let text = esc(content.length > 600 ? content.slice(0, 600) + "…" : content);
+  function noteText(content, whole) {
+    let text = esc(!whole && content.length > 600 ? content.slice(0, 600) + "…" : content);
     let img = "";
     text = text.replace(/https?:\/\/[^\s<]+/g, (u) => {
       if (/\.(png|jpe?g|gif|webp|avif)(\?\S*)?$/i.test(u)) { if (!img) img = `<img src="${u}" alt="" loading="lazy">`; return ""; }
@@ -513,16 +513,24 @@
       /^(npub|nprofile)/.test(b) ? `<a class="mention" data-bech="${b}" href="${CFG.nostrLinkBase}${b}" target="_blank" rel="noopener">${esc(mentionLabel(b))}</a>` : "");
     return `<div class="embed-text">${text.trim().replace(/\n{2,}/g, "\n\n")}</div>${img}`;
   }
-  function fillEmbed(el, ev) {
+  /* translated: the text for this note in the reader's language, when the open recap has one */
+  function fillEmbed(el, ev, original) {
+    const open = !showOriginal && recaps.find((r) => location.hash === "#/r/" + encodeURIComponent(r.d)), tr = open && trOf(open);
+    const translated = (tr && tr.notes && tr.notes[ev.id]) || null, text = original ? null : translated;
     const bech = el.dataset.embed;
     const npub = bech32Encode("npub", fromHex(ev.pubkey));
     const title = ev.kind === 30023 ? tag(ev, "title") : "";
     el.innerHTML = DOMPurify.sanitize(
       `<div class="embed-head"><a class="mention" data-bech="${npub}" href="${CFG.nostrLinkBase}${npub}" target="_blank" rel="noopener">${esc(mentionLabel(npub))}</a>
        <span class="muted">${fmtDate(ev.created_at)}</span></div>` +
-      (title ? `<strong>${esc(title)}</strong><div class="embed-text">${esc(tag(ev, "summary") || "")}</div>` : noteText(ev.content)) +
+      (title ? `<strong>${esc(title)}</strong><div class="embed-text">${esc(tag(ev, "summary") || "")}</div>` : `<div lang="${text ? lang : ""}">${noteText(text || ev.content, !!text)}</div>`) +
       `<a class="embed-open" href="${CFG.nostrLinkBase}${bech}" target="_blank" rel="noopener">${t("viewNostr")}</a>`,
       { ADD_ATTR: ["target", "data-bech"] });
+    if (!translated) return;
+    const p = document.createElement("p"), b = document.createElement("button");
+    p.className = "embed-tr muted"; b.type = "button"; b.className = "link-btn"; b.textContent = t(text ? "noteOriginal" : "showTr");
+    b.onclick = () => { fillEmbed(el, ev, !!text); el.querySelector(".embed-tr button").focus(); };
+    p.append(text ? t("noteTr") + " " : "", b); el.append(p);
   }
   async function loadEmbeds(root) {
     const els = [...root.querySelectorAll("[data-embed]")];
