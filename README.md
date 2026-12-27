@@ -29,8 +29,16 @@ You can preview any account without editing the config:
 
 ## Publish
 
-Upload the four files (`index.html`, `style.css`, `app.js`, `config.js`) to any
+Upload everything in this folder to any
 static host: GitHub Pages, Netlify, Cloudflare Pages, or your own server.
+
+## Languages
+
+- `i18n.js` holds the interface texts (English, French, German), the wording that repeats
+  in every recap, and the headings shown under the section banners.
+- `i18n/<lang>/<d-tag>.json` holds one translated recap: each English line and its translation.
+  `i18n/index.json` lists the recaps that are translated. Other recaps are shown in English.
+- `?lang=fr` or `?lang=de` in the address opens the site in that language.
 
 ## Features
 

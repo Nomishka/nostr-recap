@@ -18,7 +18,7 @@
   <link rel="preload" as="image" href="banner-1640.webp" imagesrcset="banner-900.webp 900w, banner-1640.webp 1640w" imagesizes="(max-width: 1132px) calc(100vw - 32px), 1100px">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400&display=swap">
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
   <header class="top">
@@ -28,11 +28,16 @@
     </a>
     <form class="nav-search" role="search" onsubmit="return false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      <input id="search" type="search" placeholder="Search recaps, people, apps…" autocomplete="off"
+      <input id="search" type="search" data-i18n-placeholder="searchPh" data-i18n-aria-label="searchLabel" placeholder="Search recaps, people, apps…" autocomplete="off"
              aria-label="Search all recaps" enterkeyhint="search">
       <kbd aria-hidden="true">/</kbd>
     </form>
-    <button id="theme-toggle" class="icon-btn" aria-label="Toggle dark mode">◐</button>
+    <label class="lang-pick" title="Language" data-i18n-title="language">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/></svg>
+      <span id="lang-code" aria-hidden="true">EN</span>
+      <select id="lang" aria-label="Language" data-i18n-aria-label="language"></select>
+    </label>
+    <button id="theme-toggle" class="icon-btn" data-i18n-aria-label="theme" aria-label="Toggle dark mode">◐</button>
   </header>
 
   <main id="app">
@@ -45,10 +50,10 @@
              alt="Nostr Recap: The Latest in Nostr. Stay connected, stay informed. Sections: Tools, Developer Tools / Guides, Relay, Protocol, Workspace, Infrastructure, Exploration Tools.">
         <h1 id="hero-title" class="visually-hidden">Nostr Recap</h1>
         <p id="hero-tagline" class="visually-hidden"></p>
-        <section id="latest" class="latest" aria-label="Latest recap" hidden></section>
+        <section id="latest" class="latest" data-i18n-aria-label="latest" aria-label="Latest recap" hidden></section>
       </div>
       <div class="list-head">
-        <h2 id="list-heading">All recaps</h2>
+        <h2 id="list-heading" data-i18n="all">All recaps</h2>
         <span id="count" class="muted"></span>
       </div>
       <div id="status" class="status"></div>
@@ -57,22 +62,23 @@
     </section>
 
     <article id="detail-view" hidden>
-      <a class="back" href="#/">← All recaps</a>
+      <a class="back" href="#/" data-i18n="back">← All recaps</a>
       <header class="article-head">
         <p class="meta" id="detail-meta"></p>
         <h1 id="detail-title"></h1>
         <img id="detail-image" alt="" hidden>
         <nav class="pager">
-          <a id="prev-link" href="#/">← Older</a>
-          <a id="open-nostr" target="_blank" rel="noopener">Open on Nostr ↗</a>
-          <a id="next-link" href="#/">Newer →</a>
+          <a id="prev-link" href="#/" data-i18n="older">← Older</a>
+          <a id="open-nostr" target="_blank" rel="noopener" data-i18n="openNostr">Open on Nostr ↗</a>
+          <a id="next-link" href="#/" data-i18n="newer">Newer →</a>
         </nav>
       </header>
       <aside id="toc" class="toc" hidden></aside>
+      <p id="tr-note" class="tr-note" hidden></p>
       <div id="detail-body" class="prose"></div>
       <div class="zap-cta" id="detail-zap" hidden>
-        <p>Enjoyed this recap? Send a zap to support it.</p>
-        <button type="button" class="btn primary" id="detail-zap-btn">⚡ Zap this recap</button>
+        <p data-i18n="enjoyed">Enjoyed this recap? Send a zap to support it.</p>
+        <button type="button" class="btn primary" id="detail-zap-btn" data-i18n="zapThis">⚡ Zap this recap</button>
       </div>
     </article>
   </main>
@@ -82,44 +88,45 @@
       <div class="foot-about">
         <a class="foot-brand" href="#/">
           <img src="logo.svg" alt="" width="48" height="48">
-          <span>Weekly Nostr Recap</span>
+          <span data-i18n="weekly">Weekly Nostr Recap</span>
         </a>
-        <p class="foot-blurb">Every Monday: what happened on Nostr last week. News, releases, events and the people building it.</p>
+        <p class="foot-blurb" data-i18n="blurb">Every Monday: what happened on Nostr last week. News, releases, events and the people building it.</p>
         <a class="foot-author" id="foot-author" target="_blank" rel="noopener">
           <img id="foot-avatar" src="logo.svg" alt="" width="36" height="36">
-          <span><small>Curated by</small><strong id="foot-name">Nomishka</strong><small id="foot-nip05"></small></span>
+          <span><small data-i18n="curated">Curated by</small><strong id="foot-name">Nomishka</strong><small id="foot-nip05"></small></span>
         </a>
         <div class="foot-actions">
-          <a class="btn primary" id="foot-zap" hidden>⚡ Zap the recap</a>
-          <a class="btn ghost" id="foot-follow" target="_blank" rel="noopener">Follow on Nostr</a>
+          <a class="btn primary" id="foot-zap" hidden data-i18n="zapFoot">⚡ Zap the recap</a>
+          <a class="btn ghost" id="foot-follow" target="_blank" rel="noopener" data-i18n="followNostr">Follow on Nostr</a>
         </div>
       </div>
-      <nav class="foot-col" aria-label="Explore">
-        <h3>Explore</h3>
-        <a id="foot-latest" href="#/">Latest recap</a>
-        <a href="#/" id="foot-all">All recaps</a>
-        <a href="#/" id="foot-search">Search the archive</a>
+      <nav class="foot-col" data-i18n-aria-label="explore" aria-label="Explore">
+        <h3 data-i18n="explore">Explore</h3>
+        <a id="foot-latest" href="#/" data-i18n="latest">Latest recap</a>
+        <a href="#/" id="foot-all" data-i18n="all">All recaps</a>
+        <a href="#/" id="foot-search" data-i18n="searchArchive">Search the archive</a>
       </nav>
-      <nav class="foot-col" aria-label="Follow">
-        <h3>Follow</h3>
+      <nav class="foot-col" data-i18n-aria-label="follow" aria-label="Follow">
+        <h3 data-i18n="follow">Follow</h3>
         <div id="foot-links"></div>
       </nav>
     </div>
     <div class="foot-bottom">
       <span id="foot-copy">© Nomishka</span>
-      <span>Loaded live from Nostr relays. No server, no tracking.</span>
-      <a href="#" id="foot-top">Back to top ↑</a>
+      <span data-i18n="live">Loaded live from Nostr relays. No server, no tracking.</span>
+      <a href="#" id="foot-top" data-i18n="top">Back to top ↑</a>
     </div>
   </footer>
 
   <dialog id="zap-dialog" class="zap-dialog" aria-labelledby="zap-title">
-    <button class="zap-close" id="zap-close" aria-label="Close">✕</button>
+    <button class="zap-close" id="zap-close" data-i18n-aria-label="close" aria-label="Close">✕</button>
     <div id="zap-body"></div>
   </dialog>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/marked/12.0.2/marked.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/dompurify/3.1.6/purify.min.js"></script>
-  <script src="config.js?v=7"></script>
-  <script src="app.js?v=7"></script>
+  <script src="config.js?v=8"></script>
+  <script src="i18n.js?v=8"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
